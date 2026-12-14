@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ScoutDelasta — Ujian</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#f4f7fb;color:#172033;font:16px system-ui,Arial}
+    .hero{background:linear-gradient(135deg,#102746,#2463eb);color:white;padding:24px 16px}
+    .hero h1{margin:0}
+    .hero p{margin:5px 0 0;opacity:.85}
+    main{max-width:760px;margin:18px auto;padding:0 12px}
+    .card{background:white;border:1px solid #dce5f2;border-radius:16px;padding:16px;margin-bottom:14px}
+    label{display:block;font-weight:700;margin:9px 0 5px}
+    input{width:100%;padding:11px;border:1px solid #cbd5e1;border-radius:10px;font:inherit}
+    .q{padding:14px 0;border-bottom:1px solid #e5eaf2}
+    .q:last-child{border:0}
+    .q h3{font-size:16px;margin:0 0 10px}
+    .opt{display:flex;gap:9px;align-items:flex-start;font-weight:400;margin:8px 0}
+    .opt input{width:auto;margin-top:5px}
+    button{border:0;border-radius:10px;padding:12px 16px;background:#2463eb;color:white;font:700 15px system-ui;cursor:pointer;margin-top:10px}
+    button:disabled{opacity:.6;cursor:not-allowed}
+    .status{background:#edf4ff;color:#183b70;padding:10px;border-radius:10px;overflow-wrap:anywhere}
+    .timer-bar{display:flex;justify-content:space-between;align-items:center;background:#102746;color:white;padding:12px 16px;border-radius:12px;margin-bottom:14px;font-weight:700;position:sticky;top:8px;z-index:10}
+    .timer-badge{background:#2463eb;padding:6px 12px;border-radius:999px;font-variant-numeric:tabular-nums}
+    .timer-warn{background:#b42318}
+    .hidden{display:none}
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <h1>ScoutDelasta</h1>
+    <p>Ujian Pengetahuan Pramuka</p>
+  </div>
+  <main>
+    <section class="card" id="identity">
+      <div class="status" id="status">Isi identitas dan kode paket soal, lalu klik Mulai ujian.</div>
+      <label>Nama lengkap</label>
+      <input id="name" placeholder="Nama peserta">
+      <label>Regu / kelas</label>
+      <input id="team" placeholder="Regu atau kelas">
+      <label>Kode ujian</label>
+      <input id="code" placeholder="Masukkan kode paket soal">
+      <button type="button" id="startBtn" onclick="startExam()">Mulai ujian</button>
+    </section>
+
+    <section class="card hidden" id="quiz">
+      <div class="timer-bar">
+        <span id="paketInfo">Paket ujian</span>
+        <span class="timer-badge" id="timerDisplay">15:00</span>
+      </div>
+      <div id="questions">Memuat soal…</div>
+      <button type="button" id="submitBtn" onclick="submitExam(false)">Kirim jawaban</button>
+    </section>
+
+    <section class="card hidden" id="result"></section>
+  </main>
+
+  <script>
+    const API = "https://script.google.com/macros/s/AKfycbwAMFJTYjrOcafQmNeJqq64cP18b0xlcxrxKr_Zo6CiIGYkRMUYpDacI1umHFEvBUfA/exec";
+    const DEFAULT_DURATION_MINUTES = 15;
+
+    let questions = [];
+    let activeCode = "";
+    let timerId = null;
+    let remainingSeconds = DEFAULT_DURATION_MINUTES * 60;
+    let isSubmitting = false;
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function formatTime(sec) {
+      const safe = Math.max(0, sec);
+      const m = String(Math.floor(safe / 60)).padStart(2, "0");
+      const s = String(safe % 60).padStart(2, "0");
+      return m + ":" + s;
+    }
+
+    function updateTimerUI() {
+      const el = document.getElementById("timerDisplay");
+      el.textContent = formatTime(remainingSeconds);
+      if (remainingSeconds <= 60) {
+        el.classList.add("timer-warn");
+      } else {
+        el.classList.remove("timer-warn");
+      }
+    }
+
+    async function fetchDurationMinutes(code) {
+      try {
+        const r = await fetch(API + "?action=getDuration&code=" + encodeURIComponent(code));
+        const o = await r.json();
+        const mins = Number(o && o.durationMinutes);
+        return mins > 0 ? mins : DEFAULT_DURATION_MINUTES;
+      } catch (e) {
+        return DEFAULT_DURATION_MINUTES;
+      }
+    }
+
+    function startTimer(minutes) {
+      clearInterval(timerId);
+      remainingSeconds = Math.max(10, Math.round(minutes * 60));
+      updateTimerUI();
+
+      timerId = setInterval(() => {
+        remainingSeconds -= 1;
+        updateTimerUI();
+        if (remainingSeconds <= 0) {
+          clearInterval(timerId);
+          submitExam(true);
+        }
+      }, 1000);
+    }
+
+    async function startExam() {
+      const name = document.getElementById("name").value.trim();
+      const team = document.getElementById("team").value.trim();
+      const code = document.getElementById("code").value.trim().toUpperCase();
+      const statusEl = document.getElementById("status");
+      const btn = document.getElementById("startBtn");
+
+      if (!name || !team || !code) {
+        alert("Isi nama lengkap, regu/kelas, dan kode ujian dulu.");
+        return;
+      }
+
+      btn.disabled = true;
+      statusEl.textContent = "Memeriksa kode dan memuat soal…";
+
+      try {
+        const r = await fetch(API + "?action=questions&code=" + encodeURIComponent(code));
+        const o = await r.json();
+        if (!o.ok) throw new Error(o.message || "Server error");
+
+        questions = o.results || o.questions || [];
+        if (!questions.length) {
+          statusEl.textContent = "Kode ujian tidak ditemukan atau soal untuk kode ini belum tersedia.";
+          alert("Kode ujian salah atau soal untuk kode tersebut belum ada.");
+          btn.disabled = false;
+          return;
+        }
+
+        activeCode = code;
+        const durationMins = await fetchDurationMinutes(code);
+        document.getElementById("paketInfo").textContent = "Kode: " + activeCode + " (" + questions.length + " soal)";
+        draw();
+
+        document.getElementById("identity").classList.add("hidden");
+        document.getElementById("quiz").classList.remove("hidden");
+        startTimer(durationMins);
+      } catch (e) {
+        statusEl.textContent = "Gagal mengambil soal: " + e.message;
+        btn.disabled = false;
+      }
+    }
+
+    function draw() {
+      const el = document.getElementById("questions");
+      el.innerHTML = questions.map((q, i) => `
+        <div class="q">
+          <h3>${i + 1}. ${esc(q.question || q.pertanyaan || "")}</h3>
+          ${["A", "B", "C", "D"].map(k => `
+            <label class="opt">
+              <input type="radio" name="q${i}" value="${k}">
+              <span>${k}. ${esc(q[k.toLowerCase()] || q["option" + k] || "")}</span>
+            </label>
+          `).join("")}
+        </div>
+      `).join("");
+    }
+
+    async function submitExam(isAuto) {
+      if (isSubmitting) return;
+
+      const name = document.getElementById("name").value.trim();
+      const team = document.getElementById("team").value.trim();
+      if (!name || !team || !questions.length) {
+        if (!isAuto) alert("Data atau soal tidak lengkap.");
+        return;
+      }
+
+      const answers = questions.map((q, i) => {
+        const chosen = document.querySelector(`input[name="q${i}"]:checked`);
+        return chosen ? chosen.value : "";
+      });
+
+      if (!isAuto && answers.some(x => !x)) {
+        alert("Jawab semua pertanyaan dulu.");
+        return;
+      }
+
+      isSubmitting = true;
+      clearInterval(timerId);
+      const submitBtn = document.getElementById("submitBtn");
+      submitBtn.disabled = true;
+      submitBtn.textContent = isAuto ? "Waktu habis, mengirim…" : "Mengirim jawaban…";
+
+      let score = 0;
+      const total = questions.reduce((s, q) => s + (Number(q.points) || 10), 0);
+      questions.forEach((q, i) => {
+        if (answers[i] && answers[i] === (q.answer || q.correctAnswer)) {
+          score += Number(q.points) || 10;
+        }
+      });
+
+      try {
+        const res = await fetch(API, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "submitResult",
+            name,
+            team,
+            code: activeCode,
+            score,
+            total,
+            answers,
+            autoSubmitted: Boolean(isAuto)
+          })
+        });
+        const out = await res.json();
+        if (!out.ok) throw new Error(out.message || "Gagal menyimpan hasil");
+
+        document.getElementById("quiz").classList.add("hidden");
+        const r = document.getElementById("result");
+        r.classList.remove("hidden");
+        r.innerHTML = `
+          <h2>${isAuto ? "Waktu habis — Ujian selesai!" : "Ujian selesai!"}</h2>
+          <p>Nama: <b>${esc(name)}</b></p>
+          <p>Regu / kelas: <b>${esc(team)}</b></p>
+          <p>Kode paket: <b>${esc(activeCode)}</b></p>
+          <p>Nilai: <b>${score} / ${total}</b></p>
+          <p>Jawaban telah dikirim ke database.</p>
+        `;
+      } catch (e) {
+        isSubmitting = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Kirim jawaban";
+        alert("Nilai dihitung " + score + "/" + total + ", tetapi gagal tersimpan: " + e.message);
+      }
+    }
+  </script>
+</body>
+</html>
